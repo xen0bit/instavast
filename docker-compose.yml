@@ -1,0 +1,80 @@
+# A standalone extraction of the GPU-rental flow: a manager that rents one
+# vast.ai box, an sshd the box tunnels back into, and haproxy in front of it.
+#
+# Everything except haproxy shares haproxy's network namespace, so every
+# service talks over 127.0.0.1. Only haproxy publishes ports, and only on the
+# host's loopback apart from the sshd port.
+services:
+  haproxy:
+    build: ./haproxy
+    ports:
+      # The manager UI. Loopback only: it has no authentication of its own.
+      - "127.0.0.1:8080:8080"
+      # The inference endpoint (only "up" while a model is loaded). Loopback
+      # only, so OpenCode on this host can use it without exposing the GPU.
+      - "127.0.0.1:8128:8128"
+      # sshd for the rented box. This one has to be reachable from the
+      # internet: open it in your firewall and put the public name in
+      # TUNNEL_HOST. It must match TUNNEL_PORT in .env.
+      - "61235:61235"
+    healthcheck:
+      test: ["CMD", "curl", "--fail", "127.0.0.1:8404/hapstats"]
+      interval: 10s
+      timeout: 30s
+      retries: 60
+      start_period: 10s
+    restart: unless-stopped
+    logging:
+      options:
+        max-size: "10m"
+        max-file: "3"
+
+  ssh-tunnel:
+    build: ./sshtunnel
+    network_mode: "service:haproxy"
+    volumes:
+      # Per-instance keys, written by the vast manager. A named volume, not a
+      # bind mount: sshd's StrictModes refuses an authorized_keys whose
+      # directory is owned by the deploying user.
+      - vast-tunnel-keys:/etc/ssh/vast:ro
+      # Host keys, kept across rebuilds: the boxes pin them.
+      - ssh-hostkeys:/etc/ssh/hostkeys
+    depends_on:
+      - haproxy
+    restart: unless-stopped
+    logging:
+      options:
+        max-size: "10m"
+        max-file: "3"
+
+  # The manager: lists vast.ai offers and creates/destroys one instance
+  # running LM Studio. The instance dials ssh-tunnel with autossh and lands on
+  # 127.0.0.1:8127; this service downloads and loads the model through it, and
+  # haproxy serves it on fe-vast once a model is loaded.
+  vast:
+    build: ./vast
+    network_mode: "service:haproxy"
+    env_file: .env
+    volumes:
+      - vast-tunnel-keys:/keys
+      # What it is setting up on the current instance (model, context, download
+      # jobs), so a restart carries on where it left off.
+      - vast-state:/data
+    depends_on:
+      - haproxy
+      - ssh-tunnel
+    healthcheck:
+      test: ["CMD", "curl", "-fsS", "127.0.0.1:8129/healthz"]
+      interval: 30s
+      timeout: 5s
+      retries: 3
+    restart: unless-stopped
+    logging:
+      options:
+        max-size: "10m"
+        max-file: "3"
+
+volumes:
+  ssh-hostkeys:
+  vast-state:
+  vast-tunnel-keys:

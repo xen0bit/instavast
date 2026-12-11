@@ -1,0 +1,9 @@
+# Optional: your own workstation keys, one per line.
+#
+# The vast manager does not use this file: it writes a per-instance key into
+# /etc/ssh/vast/authorized_keys (the vast-tunnel-keys volume), restricted to
+# forwarding 127.0.0.1:8127 and with no shell. Add keys here only if you also
+# want to open your own tunnels to this sshd (for example the
+# `autossh ... -R 127.0.0.1:8089:127.0.0.1:11434` example in the Dockerfile).
+#
+# sshd accepts comments and an otherwise empty file.

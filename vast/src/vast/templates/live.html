@@ -1,0 +1,154 @@
+{# The live part of index.html; /live renders it alone and the page swaps it in every few seconds. #}
+{% if vast_error %}<div class="banner err">{{ vast_error }}</div>{% endif %}
+{% if reconcile_error %}<div class="banner err">reconciler: {{ reconcile_error }}</div>{% endif %}
+{% if key_missing %}
+<div class="banner err">An instance is running but no tunnel key is on file (was the vast-tunnel-keys volume removed?).
+It can never reconnect: destroy it and rent again.</div>
+{% endif %}
+
+{% set order = ["provisioning", "installing", "downloading", "loading", "ready"] %}
+{% set labels = {"provisioning": "Provision", "installing": "Install LM Studio", "downloading": "Download", "loading": "Load on GPU", "ready": "Serving"} %}
+{% set cur = order.index(phase) if phase in order else -1 %}
+{# An error is in the load if a load was tried, else in the download. #}
+{% set fail_at = (3 if (state.load or {}).get("attempts") or (state.load or {}).get("error") else 2) if phase == "error" else -1 %}
+{% if phase == "error" %}{% set cur = fail_at %}{% endif %}
+
+<section class="card">
+  <h2>Instance
+    <span class="right">
+      {% if checked is none %}<span class="pill"><span class="dot pulse"></span>checking…</span>
+      {% elif not instances %}<span class="pill">idle</span>
+      {% elif phase == "ready" %}<span class="pill ok"><span class="dot ok"></span>serving</span>
+      {% elif phase in ("error", "unmanaged") %}<span class="pill bad"><span class="dot"></span>{{ phase }}</span>
+      {% else %}<span class="pill warn"><span class="dot pulse warn"></span>{{ phase }}</span>{% endif %}
+    </span>
+  </h2>
+
+  {% if instances %}
+  {% for i in instances %}
+  <div class="row" style="margin-bottom:1rem">
+    <span style="font-size:1.1rem;font-weight:600">{{ i.num_gpus }}× {{ i.gpu_name }}</span>
+    <span class="chip">#{{ i.id }}</span>
+    <span class="pill acc">vast: {{ i.actual_status or i.cur_state or "?" }}</span>
+    {% if i.status_msg %}<span class="dim" title="{{ i.status_msg }}">{{ i.status_msg[:70] }}</span>{% endif %}
+    <form class="inline" style="margin-left:auto" method="post" action="/destroy" onsubmit="return confirm('Destroy instance {{ i.id }}? Its disk and models go with it.')">
+      <input type="hidden" name="instance_id" value="{{ i.id }}"><button class="danger sm">destroy</button></form>
+  </div>
+  <div class="stats">
+    <div class="stat"><div class="k">rate</div><div class="v">${{ "%.3f"|format(i.dph_total or 0) }}<small>/hr</small></div></div>
+    <div class="stat"><div class="k">uptime</div><div class="v">{{ "%d"|format(i._hours) }}<small>h</small> {{ "%02d"|format((i._hours * 60) % 60) }}<small>m</small></div></div>
+    <div class="stat"><div class="k">spent</div><div class="v">${{ "%.2f"|format(i._cost) }}</div></div>
+    <div class="stat"><div class="k">tunnel :{{ tunnel_listen }}</div>
+      <div class="v" style="font-size:1rem;padding-top:.3rem">{% if tunnel_up %}<span class="ok"><span class="dot"></span> listening</span>{% else %}<span class="bad"><span class="dot"></span> down</span>{% endif %}</div></div>
+  </div>
+  {% endfor %}
+
+  <div class="steps">
+    {% for p in order %}
+    <div class="step {% if loop.index0 == fail_at %}fail{% elif cur > loop.index0 or phase == 'ready' %}done{% elif cur == loop.index0 %}cur{% endif %}"><i></i>{{ labels[p] }}</div>
+    {% endfor %}
+  </div>
+
+  <p style="margin:0">
+  {% if phase == "provisioning" %}vast is preparing the machine: pulling the image and starting the container.
+  {% elif phase == "installing" %}Installing LM Studio on the box. The tunnel opens when its server is up, usually a few minutes.
+    {% if tunnel_up %}<span class="mute">(tunnel listening, LM Studio not answering yet)</span>{% endif %}
+  {% elif phase == "downloading" %}Downloading <b class="mono">{{ state.model }}</b>. It is loaded on the GPU when this is done.
+    {% set d = main_download %}
+    {% if d and d._pct is not none %}
+    <div class="row" style="gap:.6rem;flex-wrap:nowrap;margin-top:.6rem">
+      <div class="bar" style="flex:1"><span style="width:{{ '%.1f'|format(d._pct) }}%"></span></div>
+      <span class="num" style="min-width:3rem;text-align:right">{{ "%.0f"|format(d._pct) }}%</span>
+    </div>
+    <span class="dim num" style="font-size:.8rem">{{ "%.2f"|format((d.downloaded_bytes or 0) / 1e9) }} / {{ "%.2f"|format((d.total_size_bytes or 0) / 1e9) }} GB{% if d.bytes_per_second %} · {{ "%.1f"|format(d.bytes_per_second / 1e6) }} MB/s{% endif %}</span>
+    {% elif d %}<span class="mute">({{ d.status }}{% if d.error %}: {{ d.error[:140] }}{% endif %})</span>
+    {% else %}<div class="bar indet" style="margin-top:.6rem"><span></span></div>{% endif %}
+  {% elif phase == "loading" %}Loading <b class="mono">{{ state.model }}</b> on the GPU <span class="chip">ctx {{ "{:,}".format(state.context_length or 0) }}</span>
+    <div class="bar indet" style="margin-top:.6rem"><span></span></div>
+  {% elif phase == "ready" %}Serving on <span class="mono">fe-vast</span> <span class="chip">127.0.0.1:8128</span>
+  {% elif phase == "error" %}<span class="bad">Stuck:
+    {{ (state.load or {}).error or (state.downloads or {}).get(state.model, {}).error or "giving up after repeated failures" }}.</span>
+    <span class="row" style="margin-top:.6rem"><form class="inline" method="post" action="/retry"><button class="sm">retry</button></form>
+    <span class="mute">or destroy and rent another.</span></span>
+  {% endif %}
+  {% if phase in ("provisioning", "installing") %}
+    {% if steps %}
+    <ol class="dim" style="margin:.6rem 0 0;padding-left:1.2rem;font-size:.85rem">
+      {% for s in steps %}
+      <li{% if s.startswith("FAILED") %} class="bad"{% elif loop.last %} style="color:inherit;font-weight:600"{% endif %}>{{ step_labels.get(s, s) }}{% if loop.last and not s.startswith("FAILED") %} …{% endif %}</li>
+      {% endfor %}
+    </ol>
+    {% elif steps is not none %}<span class="mute" style="font-size:.85rem">(onstart has not reported yet; vast still runs its own setup first)</span>
+    {% endif %}
+  {% elif phase == "unmanaged" %}LM Studio answers but this page has no record of what to load (state lost); download a model by hand below.
+  {% endif %}
+  </p>
+  <p class="hint">If the box or this server restarts, the tunnel reconnects and the page carries on from where it was.</p>
+  {% else %}
+  <div class="empty"><div class="big">◇</div>No GPU rented. Find an offer below to start one.</div>
+  {% endif %}
+</section>
+
+{% if downloads %}
+<section class="card">
+  <h2>Downloads</h2>
+  <table>
+    <thead><tr><th>model</th><th>for</th><th>status</th><th style="width:40%">progress</th></tr></thead>
+    <tbody>
+    {% for d in downloads %}
+    <tr>
+      <td class="mono">{{ d.model }}</td>
+      <td><span class="chip">{{ d.role }}</span></td>
+      <td>
+        {% if d.status in ("completed", "already_downloaded") %}<span class="pill ok">✓ done</span>
+        {% elif d.status == "downloading" %}<span class="pill acc"><span class="dot pulse"></span>downloading</span>
+        {% elif d.status in ("failed", "lost") %}<span class="pill bad">{{ d.status }}</span>
+        {% else %}<span class="pill">{{ d.status }}</span>{% endif %}
+        {% if d.error %}<div class="bad" style="font-size:.8rem;margin-top:.25rem">{{ d.error[:140] }}</div>{% endif %}
+      </td>
+      <td>
+        {% if d._pct is not none %}
+        <div class="row" style="gap:.6rem;flex-wrap:nowrap">
+          <div class="bar {% if d._pct >= 100 %}done{% endif %}" style="flex:1"><span style="width:{{ '%.1f'|format(d._pct) }}%"></span></div>
+          <span class="num" style="min-width:3rem;text-align:right">{{ "%.0f"|format(d._pct) }}%</span>
+        </div>
+        {% if d.status == "downloading" %}
+        <div class="dim num" style="font-size:.78rem;margin-top:.2rem">
+          {% if d.total_size_bytes %}{{ "%.1f"|format((d.downloaded_bytes or 0) / 1e9) }} / {{ "%.1f"|format(d.total_size_bytes / 1e9) }} GB{% endif %}
+          {% if d.bytes_per_second %} · {{ "%.0f"|format(d.bytes_per_second / 1e6) }} MB/s
+            {% if d.total_size_bytes %} · ~{{ "%.0f"|format(((d.total_size_bytes - (d.downloaded_bytes or 0)) / d.bytes_per_second) / 60 + 0.5) }} min left{% endif %}
+          {% endif %}
+        </div>
+        {% endif %}
+        {% endif %}
+      </td>
+    </tr>
+    {% endfor %}
+    </tbody>
+  </table>
+</section>
+{% endif %}
+
+{% if models is not none %}
+<section class="card">
+  <h2>Models on the GPU <span class="right dim">{{ models|length }} on disk</span></h2>
+  {% if models %}
+  <table>
+    <thead><tr><th>model</th><th>size</th><th>state</th></tr></thead>
+    <tbody>
+    {% for m in models %}
+    <tr>
+      <td><span class="mono">{{ m.key }}</span>
+        <div class="dim" style="font-size:.8rem">{{ m.display_name or "" }}{% if m.type == "embedding" %} · embedding{% endif %}{% if m.max_context_length %} · max ctx {{ "{:,}".format(m.max_context_length) }}{% endif %}</div></td>
+      <td class="num">{{ "%.1f"|format(m._gb) }} GB</td>
+      <td>{% if m._ctx %}<span class="pill ok"><span class="dot"></span>loaded · ctx {{ "{:,}".format(m._ctx) }}</span>
+          {% else %}<span class="pill">on disk</span> <span class="dim" style="font-size:.8rem">loads on first request</span>{% endif %}</td>
+    </tr>
+    {% endfor %}
+    </tbody>
+  </table>
+  {% else %}
+  <div class="empty">Nothing downloaded yet.</div>
+  {% endif %}
+</section>
+{% endif %}

@@ -1,0 +1,61 @@
+{% extends "base.html" %}{% block title %}status{% endblock %}
+{% block body %}
+<div id="live">{% include "live.html" %}</div>
+
+<div class="grid2">
+<section class="card">
+  <h2>Find an offer</h2>
+  <form method="get" action="/offers">
+    <div class="fields">
+      <label class="f">GPU RAM ≥ (GB)<input type="number" name="gpu_ram" value="24"></label>
+      <label class="f">GPUs<input type="number" name="num_gpus" value="1" min="1"></label>
+      <label class="f">$/hr ≤<input type="number" name="max_dph" value="1.5" step="0.05"></label>
+      <label class="f">reliability ≥<input type="number" name="min_reliability" value="0.98" step="0.01" max="1"></label>
+      <label class="f">disk (GB)<input type="number" name="disk_gb" value="80"></label>
+      <label class="f">GPU name<input name="gpu_name" placeholder="RTX 4090 (optional)"></label>
+      <label class="f">only countries<input name="only_countries" class="mono" placeholder="US, CA, DE (optional)" title="two-letter country codes"></label>
+      <label class="f">exclude countries<input name="exclude_countries" value="{{ default_exclude }}" class="mono" placeholder="CN (optional)" title="two-letter country codes; China is excluded by default, its hosts were slow to download from"></label>
+      <label class="f check"><input type="checkbox" name="include_unverified" value="true"> include unverified hosts</label>
+      <label class="f wide">model to load<input name="model" value="{{ default_model }}" class="mono" title="LM Studio catalog id, or https://huggingface.co/… link"></label>
+      <label class="f">quantization (HF links)<input name="quantization" list="quant-presets" class="mono" placeholder="e.g. Q4_K_M, IQ2_XXS"
+        title="The quant tag in the repo's GGUF file names: LFM3-1.7B-Q4_K_M.gguf is Q4_K_M. Any case. Empty: LM Studio picks. Search to see the repo's quants."></label>
+      <label class="f">context<input type="number" name="context_length" value="{{ default_ctx }}" list="ctx-presets" min="2048" step="1024"></label>
+      <label class="f full">also pre-download<input name="prefetch" placeholder="other models, comma separated (optional)" class="mono"></label>
+    </div>
+    <datalist id="quant-presets">
+      <option value="IQ2_XXS"><option value="IQ3_S"><option value="IQ4_XS"><option value="Q4_K_M"><option value="Q5_K_M"><option value="Q6_K"><option value="Q8_0"><option value="BF16">
+    </datalist>
+    <datalist id="ctx-presets">
+      <option value="8192">8k</option><option value="32768">32k</option><option value="65536">64k</option>
+      <option value="131072">128k</option><option value="262144">256k</option>
+    </datalist>
+    <div class="row" style="margin-top:1rem"><button>Search offers →</button></div>
+  </form>
+  <p class="hint">The model above (an LM Studio catalog id, or a https://huggingface.co/… link) is downloaded and loaded first. For a link, the quantization picks which of its files: the tag in the GGUF file name, e.g. <span class="mono">Q4_K_M</span> for <span class="mono">LFM3-1.7B-Q4_K_M.gguf</span> or <span class="mono">IQ2_XXS</span> for <span class="mono">…-IQ2_XXS-00001-of-00002.gguf</span> (any case); empty leaves it to LM Studio. Searching lists the quants the repo has. pre-downloads follow once it is serving, so pick a disk big enough for all of them.
+  The context is capped at the model's maximum, and a long context needs VRAM for its KV cache on top of the weights.
+  Only rentable offers (verified hosts unless the box is ticked) with an NVIDIA driver ≥ {{ min_driver }} (CUDA 12.4, which LM Studio's CUDA engine needs) and ≥ 200 Mbps down are listed.</p>
+</section>
+
+<section class="card">
+  <h2>Download another model</h2>
+  <form method="post" action="/download">
+    <div class="fields">
+      <label class="f full">model<input name="model" class="mono" placeholder="publisher/model or https://huggingface.co/…" required></label>
+    </div>
+    <div class="row" style="margin-top:1rem"><button class="ghost">Download to the box</button></div>
+  </form>
+  <p class="hint">Goes to the running box without loading it; the first request for it loads it on the GPU. Progress shows above.</p>
+</section>
+</div>
+
+<script>
+// Re-render the status part every few seconds. Forms outside #live keep what
+// has been typed into them.
+setInterval(async () => {
+  try {
+    const r = await fetch("/live", {cache: "no-store"});
+    if (r.ok) document.getElementById("live").innerHTML = await r.text();
+  } catch (e) {}
+}, 3000);
+</script>
+{% endblock %}

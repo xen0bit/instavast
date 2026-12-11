@@ -1,0 +1,72 @@
+{% extends "base.html" %}{% block title %}offers{% endblock %}
+{% block body %}
+<section class="card">
+  <h2>Renting <span class="right"><a href="/">← back</a></span></h2>
+  <div class="row">
+    <span class="pill acc">model <b class="mono">{{ model }}</b></span>
+    {% if quantization %}<span class="pill acc">{{ quantization }}</span>{% elif quants %}<span class="pill" title="no quantization chosen: LM Studio picks one">quant: LM Studio's pick of {{ quants|join(", ") }}</span>{% endif %}
+    <span class="pill">ctx {{ "{:,}".format(context_length) }}</span>
+    <span class="pill">{{ disk_gb }} GB disk</span>
+    {% if prefetch %}<span class="pill">then <span class="mono">{{ prefetch }}</span></span>{% endif %}
+  </div>
+  <p class="hint mono">{{ query }}</p>
+</section>
+
+<section class="card">
+  <h2>Offers <span class="right dim">{% if rows|length >= limit %}cheapest {{ limit }}{% else %}{{ rows|length }} found{% endif %} · cheapest first</span></h2>
+  {% if rows %}
+  {% set cheapest = rows[0].dph_total or 0 %}
+  <table>
+    <thead><tr><th>gpu</th><th>vram</th><th>$/hr</th><th>reliability</th><th>cuda</th><th>down</th><th>where</th><th></th></tr></thead>
+    <tbody id="offers">
+    {% for o in rows %}
+    {% set rel = o.reliability2 or o.reliability or 0 %}
+    <tr{% if loop.index0 >= page_size %} hidden{% endif %}>
+      <td><b>{{ o.num_gpus }}× {{ o.gpu_name }}</b> <span class="chip">#{{ o.id }}</span>{% if o.verification != "verified" %} <span class="chip warn" title="{% if o.verification == "deverified" %}vast withdrew this host's verification{% else %}vast has not verified this host{% endif %}">{{ o.verification or "unverified" }}</span>{% endif %}</td>
+      <td class="num">{{ "%.0f"|format((o.gpu_ram or 0) / 1024) }} GB</td>
+      <td class="num">{% if loop.first %}<span class="ok">${{ "%.3f"|format(o.dph_total or 0) }}</span>{% else %}${{ "%.3f"|format(o.dph_total or 0) }}{% endif %}</td>
+      <td class="num {% if rel >= 0.995 %}ok{% elif rel < 0.98 %}warn{% endif %}">{{ "%.1f"|format(rel * 100) }}%</td>
+      <td class="num">{{ o.cuda_max_good }}</td>
+      <td class="num">{{ "%.0f"|format(o.inet_down or 0) }} <span class="dim">Mbps</span></td>
+      <td class="mute">{{ o.geolocation or "?" }}</td>
+      <td style="text-align:right"><form class="inline" method="post" action="/create"
+            onsubmit="return confirm('Rent {{ o.num_gpus }}× {{ o.gpu_name }} (offer {{ o.id }}) at ${{ '%.3f'|format(o.dph_total or 0) }}/hr?')">
+        <input type="hidden" name="offer_id" value="{{ o.id }}">
+        <input type="hidden" name="model" value="{{ model }}">
+        <input type="hidden" name="context_length" value="{{ context_length }}">
+        <input type="hidden" name="disk_gb" value="{{ disk_gb }}">
+        <input type="hidden" name="prefetch" value="{{ prefetch }}">
+        <input type="hidden" name="quantization" value="{{ quantization }}">
+        <button class="sm">Rent</button></form></td>
+    </tr>
+    {% endfor %}
+    </tbody>
+  </table>
+  {% if rows|length > page_size %}
+  <div class="row pager" style="justify-content:center; margin-top:.75rem">
+    <button type="button" class="ghost sm" data-step="-1">← prev</button>
+    <span class="mute" id="page-at"></span>
+    <button type="button" class="ghost sm" data-step="1">next →</button>
+  </div>
+  <script>
+  // All offers are in the page; show them {{ page_size }} at a time.
+  (() => {
+    const rows = [...document.querySelectorAll("#offers > tr")], size = {{ page_size }};
+    const pages = Math.ceil(rows.length / size), at = document.getElementById("page-at");
+    const [prev, next] = document.querySelectorAll(".pager button");
+    let page = 0;
+    function show() {
+      rows.forEach((r, i) => r.hidden = Math.floor(i / size) !== page);
+      at.textContent = `${page * size + 1}–${Math.min((page + 1) * size, rows.length)} of ${rows.length} · page ${page + 1} of ${pages}`;
+      prev.disabled = page === 0; next.disabled = page === pages - 1;
+    }
+    for (const b of [prev, next]) b.onclick = () => { page += +b.dataset.step; show(); };
+    show();
+  })();
+  </script>
+  {% endif %}
+  {% elif not error %}
+  <div class="empty"><div class="big">∅</div>No offers match. Loosen the filters.</div>
+  {% endif %}
+</section>
+{% endblock %}
